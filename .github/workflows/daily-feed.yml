@@ -20,30 +20,67 @@ permissions:
   id-token: write
 
 jobs:
-  build:
+  versions:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+      latest: ${{ steps.list.outputs.latest }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Generate feed and page
-        env:
-          # Game version history, kept up to date by scripts/trigger-workflow.sh.
-          GAME_VERSIONS: ${{ vars.GAME_VERSIONS }}
+      - id: list
+        # Every module in game_versions/ gets a feed.
+        run: |
+          echo "list=$(python3 sts2_daily.py --list-versions --json)" >> "$GITHUB_OUTPUT"
+          echo "latest=$(python3 sts2_daily.py --list-versions | tail -n 1)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: versions
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        version: ${{ fromJSON(needs.versions.outputs.list) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Generate feed and page for ${{ matrix.version }}
+        run: |
+          mkdir -p out
+          python3 sts2_daily.py --game-version "${{ matrix.version }}" \
+            --rss out/feed.xml --html out/index.html --lead-hours 6 \
+            --site-url "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/${{ matrix.version }}/" \
+            ${{ inputs.repost && '--repost' || '' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site-${{ matrix.version }}
+          path: out
+          retention-days: 1
+
+  deploy:
+    needs: [versions, build]
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: site-*
+          path: artifacts
+      - name: Assemble site
+        # Each version is served at /<version>/. The site root serves the newest
+        # version, so the existing /feed.xml subscription keeps working.
         run: |
           mkdir -p public
-          versions=()
-          if [ -n "$GAME_VERSIONS" ]; then
-            printf '%s' "$GAME_VERSIONS" > "$RUNNER_TEMP/versions.json"
-            versions=(--versions "$RUNNER_TEMP/versions.json")
-          fi
-          python3 sts2_daily.py --rss public/feed.xml --html public/index.html --lead-hours 6 \
-            --site-url "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/" \
-            "${versions[@]}" ${{ inputs.repost && '--repost' || '' }}
+          for dir in artifacts/site-*; do
+            cp -R "$dir" "public/${dir#artifacts/site-}"
+          done
+          cp "public/${{ needs.versions.outputs.latest }}/feed.xml" "public/${{ needs.versions.outputs.latest }}/index.html" public/
+          find public -type f | sort
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public
