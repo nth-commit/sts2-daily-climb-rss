@@ -16,6 +16,15 @@ There is no daily-challenge API. The daily is derived from the UTC date alone, s
 
 The daily resets at 00:00 UTC. The script's output matched 16 past dailies (9 Oct to 31 Oct 2026, game v0.107.1).
 
+v0.115.0 changed the following (from the decompiled game code):
+
+- The date string is hashed with XXH64, and the RNG keeps the full 64-bit seed.
+- The three sub-seeds are raw 64-bit RNG outputs.
+- The Fool is a sixth character.
+- The good-modifier list is used in its listed order, without the sort and shuffle.
+
+The v0.115.0 module matched the game's own hash and RNG code (loaded from the installed `sts2.dll`) for 400 days. It also matched the in-game daily screen for 11 Dec 2026 (game v0.115.0, Steam `public-beta` branch).
+
 ## Usage
 
 ```bash

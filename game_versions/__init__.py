@@ -15,9 +15,9 @@ from __future__ import annotations
 
 from types import ModuleType
 
-from . import v0_107_1
+from . import v0_107_1, v0_115_0
 
-MODULES = [v0_107_1]
+MODULES = [v0_107_1, v0_115_0]
 
 
 def _key(version: str) -> tuple:

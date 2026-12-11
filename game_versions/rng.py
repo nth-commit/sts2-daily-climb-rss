@@ -1,7 +1,10 @@
-"""Seeded RNG and string hash used by the game's daily generation (v0.107.1).
+"""Seeded RNGs and string hashes used by the game's daily generation.
 
-A version module imports these. If a game version changes the RNG, give that
-version its own copy instead of editing this file.
+Version modules import these. Add new pieces when a game version changes them;
+leave the existing ones as they are, because older versions still use them.
+
+  v0.107.1: deterministic_hash + Rng (seed cut to 32 bits)
+  v0.115.0: xxh64 + Rng64 (full 64-bit seed)
 """
 
 from __future__ import annotations
@@ -84,3 +87,88 @@ def deterministic_hash(s: str) -> int:
             break
         b = i32(((b << 5) + b) ^ ord(s[i + 1]))
     return i32(a + b * 1566083941)
+
+
+class Rng64:
+    """The game's Rng from v0.115.0: xoshiro256** with a full 64-bit seed."""
+
+    def __init__(self, seed: int):
+        self._r = Xoshiro256(seed & M64)
+
+    def next_int(self, lo: int, hi: int | None = None) -> int:
+        if hi is None:
+            lo, hi = 0, lo
+        return int(self._r.next_double() * (hi - lo)) + lo
+
+    def next_ulong(self) -> int:
+        return self._r.next_ulong()
+
+    def next_item(self, items: list):
+        return items[self.next_int(0, len(items))] if items else None
+
+
+_P1 = 11400714785074694791
+_P2 = 14029467366897019727
+_P3 = 1609587929392839161
+_P4 = 9650029242287828579
+_P5 = 2870177450012600261
+
+
+def _xxh_round(acc: int, lane: int) -> int:
+    acc = (acc + lane * _P2) & M64
+    return (_rotl(acc, 31) * _P1) & M64
+
+
+def _xxh_merge(acc: int, val: int) -> int:
+    acc ^= _xxh_round(0, val)
+    return (acc * _P1 + _P4) & M64
+
+
+def xxh64(data: bytes, seed: int = 0) -> int:
+    """XXH64, as System.IO.Hashing.XxHash64 computes it."""
+    n = len(data)
+    i = 0
+
+    def u64(at: int) -> int:
+        return int.from_bytes(data[at:at + 8], "little")
+
+    if n >= 32:
+        v1 = (seed + _P1 + _P2) & M64
+        v2 = (seed + _P2) & M64
+        v3 = seed & M64
+        v4 = (seed - _P1) & M64
+        while i + 32 <= n:
+            v1 = _xxh_round(v1, u64(i))
+            v2 = _xxh_round(v2, u64(i + 8))
+            v3 = _xxh_round(v3, u64(i + 16))
+            v4 = _xxh_round(v4, u64(i + 24))
+            i += 32
+        h = (_rotl(v1, 1) + _rotl(v2, 7) + _rotl(v3, 12) + _rotl(v4, 18)) & M64
+        for v in (v1, v2, v3, v4):
+            h = _xxh_merge(h, v)
+    else:
+        h = (seed + _P5) & M64
+    h = (h + n) & M64
+    while i + 8 <= n:
+        h ^= _xxh_round(0, u64(i))
+        h = (_rotl(h, 27) * _P1 + _P4) & M64
+        i += 8
+    if i + 4 <= n:
+        h ^= (int.from_bytes(data[i:i + 4], "little") * _P1) & M64
+        h = (_rotl(h, 23) * _P2 + _P3) & M64
+        i += 4
+    while i < n:
+        h ^= (data[i] * _P5) & M64
+        h = (_rotl(h, 11) * _P1) & M64
+        i += 1
+    h ^= h >> 33
+    h = (h * _P2) & M64
+    h ^= h >> 29
+    h = (h * _P3) & M64
+    h ^= h >> 32
+    return h
+
+
+def deterministic_hash_xxh(s: str) -> int:
+    """StringHelper.GetDeterministicHashCode from v0.115.0: XXH64 of the UTF-8 bytes."""
+    return xxh64(s.encode("utf-8"))
