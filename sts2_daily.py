@@ -10,6 +10,8 @@ Usage:
   python3 sts2_daily.py                      # print today's daily
   python3 sts2_daily.py --date 2026-10-31    # print a past day (future dates are rejected)
   python3 sts2_daily.py --rss feed.xml       # write an RSS feed of the last 14 days
+  python3 sts2_daily.py --rss feed.xml --versions versions.json   # tag items with game versions
+  python3 sts2_daily.py --versions versions.json --record-version release_info.json
 """
 
 from __future__ import annotations
@@ -145,6 +147,69 @@ def deterministic_hash(s: str) -> int:
     return i32(a + b * 1566083941)
 
 
+# --- Game versions ----------------------------------------------------------
+#
+# A versions file is a JSON object mapping a game version to the time it was
+# released, as the game's release_info.json reports it:
+#   {"v0.115.0": "2026-12-10T22:46:58+00:00"}
+# A daily is tagged with the newest version released before the daily started
+# (00:00 UTC). Dailies older than every recorded version are not tagged.
+
+Versions = list  # [(released: datetime, version: str)], oldest first
+
+
+def _parse_time(s: str) -> dt.datetime:
+    t = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+def read_versions_json(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read().strip()
+    except FileNotFoundError:
+        return {}
+    data = json.loads(text) if text else {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected a JSON object of version -> release time")
+    return data
+
+
+def load_versions(path: str) -> Versions:
+    return sorted((_parse_time(ts), v) for v, ts in read_versions_json(path).items())
+
+
+def version_for(day: dt.date, versions: Versions) -> str | None:
+    start = dt.datetime(day.year, day.month, day.day, tzinfo=dt.timezone.utc)
+    found = None
+    for released, version in versions:
+        if released <= start:
+            found = version
+    return found
+
+
+def latest_version(versions: Versions) -> str | None:
+    return versions[-1][1] if versions else None
+
+
+def record_version(versions_path: str, release_info_path: str) -> str:
+    """Add the version in a game's release_info.json to the versions file."""
+    with open(release_info_path, encoding="utf-8") as f:
+        info = json.load(f)
+    version = info["version"]
+    data = read_versions_json(versions_path)
+    if version in data:
+        return f"{version} is already recorded"
+    released = info.get("date") or dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+    _parse_time(released)  # reject a malformed date before writing it
+    data[version] = released
+    ordered = dict(sorted(data.items(), key=lambda kv: _parse_time(kv[1])))
+    with open(versions_path, "w", encoding="utf-8") as f:
+        json.dump(ordered, f, indent=2)
+        f.write("\n")
+    return f"Recorded {version} (released {released})"
+
+
 # --- Daily generation -------------------------------------------------------
 
 def utc_today(lead_hours: int = 0) -> dt.date:
@@ -203,8 +268,10 @@ def format_text(d: dict) -> str:
         f"Slay the Spire 2 daily: {d['date']} (seed {d['seed']})",
         f"Character: {CHARACTER_NAMES[d['character']]}",
         f"Ascension: {d['ascension']} ({ASCENSION_TITLES[d['ascension']]})",
-        "Modifiers:",
     ]
+    if d.get("game_version"):
+        lines.append(f"Game version: {d['game_version']}")
+    lines.append("Modifiers:")
     for m in d["modifiers"]:
         title, desc = describe_modifier(m)
         lines.append(f"  - {title}: {desc}")
@@ -221,8 +288,10 @@ def rss_item(d: dict, site_url: str, repost_at: dt.datetime | None = None) -> st
     lines = [
         f"Character: {escape(char)}",
         f"Ascension: {d['ascension']} ({escape(ASCENSION_TITLES[d['ascension']])})",
-        "Modifiers:",
-    ] + [f"• {escape(t)}: {escape(desc)}" for t, desc in mods]
+    ]
+    if d.get("game_version"):
+        lines.append(f"Game version: {escape(d['game_version'])}")
+    lines += ["Modifiers:"] + [f"• {escape(t)}: {escape(desc)}" for t, desc in mods]
     body = "<br/>".join(lines)
     day = dt.date.fromisoformat(d["date"])
     guid = f"sts2-daily-{d['date']}"
@@ -240,17 +309,25 @@ def rss_item(d: dict, site_url: str, repost_at: dt.datetime | None = None) -> st
         f"<link>{escape(link)}</link>"
         f"<guid isPermaLink=\"false\">{guid}</guid>"
         f"<pubDate>{pub}</pubDate>"
-        f"<description><![CDATA[{body}]]></description>"
+        + (f'<category domain="game-version">{escape(d["game_version"])}</category>' if d.get("game_version") else "")
+        + f"<description><![CDATA[{body}]]></description>"
         "</item>"
     )
 
 
-def recent_dailies(today: dt.date, days: int) -> list[dict]:
-    return [generate_daily(today - dt.timedelta(days=i)) for i in range(days)]
+def with_version(d: dict, versions: Versions) -> dict:
+    version = version_for(dt.date.fromisoformat(d["date"]), versions)
+    return {**d, "game_version": version} if version else d
 
 
-def build_rss(today: dt.date, days: int, site_url: str, repost: bool = False) -> str:
-    dailies = recent_dailies(today, days)
+def recent_dailies(today: dt.date, days: int, versions: Versions = ()) -> list[dict]:
+    return [with_version(generate_daily(today - dt.timedelta(days=i)), versions) for i in range(days)]
+
+
+def build_rss(today: dt.date, days: int, site_url: str, repost: bool = False,
+              versions: Versions = ()) -> str:
+    dailies = recent_dailies(today, days, versions)
+    latest = latest_version(versions)
     items = [rss_item(d, site_url) for d in dailies]
     now_dt = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     if repost:
@@ -261,8 +338,11 @@ def build_rss(today: dt.date, days: int, site_url: str, repost: bool = False) ->
         '<rss version="2.0"><channel>'
         "<title>Slay the Spire 2 Daily Challenge</title>"
         f"<link>{escape(site_url)}</link>"
-        "<description>Character, ascension and modifiers for each Slay the Spire 2 daily run. Resets at 00:00 UTC.</description>"
-        f"<lastBuildDate>{now}</lastBuildDate>"
+        "<description>Character, ascension and modifiers for each Slay the Spire 2 daily run. Resets at 00:00 UTC."
+        + (f" Latest game version: {escape(latest)}." if latest else "")
+        + "</description>"
+        + (f'<category domain="game-version">{escape(latest)}</category>' if latest else "")
+        + f"<lastBuildDate>{now}</lastBuildDate>"
         "<ttl>60</ttl>"
         + "".join(items)
         + "</channel></rss>\n"
@@ -298,7 +378,7 @@ HTML_PAGE = """<!doctype html>
 <body>
 <main>
 <h1>Slay the Spire 2 Daily Climb</h1>
-<p class="sub">Character, ascension and modifiers for each daily run. Resets at 00:00 UTC. <a href="feed.xml">RSS feed</a></p>
+<p class="sub">Character, ascension and modifiers for each daily run. Resets at 00:00 UTC.{latest} <a href="feed.xml">RSS feed</a></p>
 {articles}
 </main>
 </body>
@@ -315,14 +395,20 @@ def html_article(d: dict) -> str:
     return (
         f'<article id="{d["date"]}">'
         f'<h2><a href="#{d["date"]}">{d["date"]}</a></h2>'
-        f'<p class="meta">{escape(char)} · Ascension {d["ascension"]} ({escape(ASCENSION_TITLES[d["ascension"]])})</p>'
+        f'<p class="meta">{escape(char)} · Ascension {d["ascension"]} ({escape(ASCENSION_TITLES[d["ascension"]])})'
+        + (f' · Game {escape(d["game_version"])}' if d.get("game_version") else "")
+        + "</p>"
         f"<ul>{mods}</ul>"
         "</article>"
     )
 
 
-def build_html(today: dt.date, days: int) -> str:
-    return HTML_PAGE.format(articles="\n".join(html_article(d) for d in recent_dailies(today, days)))
+def build_html(today: dt.date, days: int, versions: Versions = ()) -> str:
+    latest = latest_version(versions)
+    return HTML_PAGE.format(
+        latest=f" Latest game version: {escape(latest)}." if latest else "",
+        articles="\n".join(html_article(d) for d in recent_dailies(today, days, versions)),
+    )
 
 
 def main() -> int:
@@ -336,11 +422,21 @@ def main() -> int:
                    help="add a copy of the latest daily with a one-off ID so Slack posts it again")
     p.add_argument("--site-url", default="https://nth-commit.github.io/sts2-daily-climb-rss/",
                    help="URL of the HTML page; feed items link to <site-url>#<date>")
+    p.add_argument("--versions", metavar="PATH",
+                   help="JSON file of game version -> release time; tags each daily with its game version")
+    p.add_argument("--record-version", metavar="RELEASE_INFO",
+                   help="add the version in the game's release_info.json to the --versions file, then exit")
     # Used by the scheduled workflow so the feed is ready before the daily resets.
     p.add_argument("--lead-hours", type=int, default=0, help=argparse.SUPPRESS)
     args = p.parse_args()
     if not 0 <= args.lead_hours <= 24:
         p.error("--lead-hours must be between 0 and 24")
+    if args.record_version:
+        if not args.versions:
+            p.error("--record-version needs --versions")
+        print(record_version(args.versions, args.record_version))
+        return 0
+    versions = load_versions(args.versions) if args.versions else []
 
     today = utc_today(args.lead_hours)
     day = dt.date.fromisoformat(args.date) if args.date else today
@@ -349,9 +445,9 @@ def main() -> int:
 
     outputs = []
     if args.rss:
-        outputs.append((args.rss, build_rss(day, args.days, args.site_url, args.repost)))
+        outputs.append((args.rss, build_rss(day, args.days, args.site_url, args.repost, versions)))
     if args.html:
-        outputs.append((args.html, build_html(day, args.days)))
+        outputs.append((args.html, build_html(day, args.days, versions)))
     for path, content in outputs:
         with open(path, "w", encoding="utf-8") as f:
             f.write(content)
@@ -359,7 +455,7 @@ def main() -> int:
     if outputs:
         return 0
 
-    d = generate_daily(day)
+    d = with_version(generate_daily(day), versions)
     print(json.dumps(d, indent=2) if args.json else format_text(d))
     return 0
 

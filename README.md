@@ -24,6 +24,20 @@ python3 sts2_daily.py --rss feed.xml --html index.html --days 14
 python3 sts2_daily.py --rss feed.xml --repost   # add a one-off copy of today's item
 ```
 
+## Game versions
+
+Each feed item is tagged with the game version that was current when its daily started (00:00 UTC). The channel shows the latest recorded version. The tag appears as an RSS `<category domain="game-version">`, as a "Game version" line in the item text and on the HTML page.
+
+The version history is a JSON object of version to release time:
+
+```json
+{"v0.115.0": "2026-12-10T22:46:58+00:00"}
+```
+
+`--versions PATH` reads it. `--versions PATH --record-version release_info.json` adds the version from the game's `release_info.json` (in `SlayTheSpire2.app/Contents/Resources/`). Dailies older than the first recorded version have no tag.
+
+The workflow reads the history from the `GAME_VERSIONS` repository variable. `scripts/trigger-workflow.sh` records the installed version there before it starts the workflow, so the history follows the version installed on the Mac. Without the variable, the feed has no version tags.
+
 ## Hosting for Slack
 
 1. Push this folder to a GitHub repository.
@@ -41,7 +55,7 @@ gh auth login                   # once, if the GitHub CLI isn't logged in
 scripts/install-launchd.sh
 ```
 
-This installs a launchd agent for your user. It runs while you are logged in, and a run missed during sleep happens on wake. Output goes to `~/Library/Logs/sts2-daily-climb.log`. Re-run the script after moving the repository folder. To remove the agent, run `scripts/install-launchd.sh --uninstall`.
+This installs a launchd agent for your user. It runs while you are logged in, and a run missed during sleep happens on wake. Each run also records the installed game version (see Game versions). Output goes to `~/Library/Logs/sts2-daily-climb.log`. Re-run the script after moving the repository folder. To remove the agent, run `scripts/install-launchd.sh --uninstall`.
 
 ## Maintenance
 

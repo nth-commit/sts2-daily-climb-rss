@@ -31,11 +31,19 @@ jobs:
         with:
           python-version: "3.12"
       - name: Generate feed and page
+        env:
+          # Game version history, kept up to date by scripts/trigger-workflow.sh.
+          GAME_VERSIONS: ${{ vars.GAME_VERSIONS }}
         run: |
           mkdir -p public
+          versions=()
+          if [ -n "$GAME_VERSIONS" ]; then
+            printf '%s' "$GAME_VERSIONS" > "$RUNNER_TEMP/versions.json"
+            versions=(--versions "$RUNNER_TEMP/versions.json")
+          fi
           python3 sts2_daily.py --rss public/feed.xml --html public/index.html --lead-hours 6 \
             --site-url "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/" \
-            ${{ inputs.repost && '--repost' || '' }}
+            "${versions[@]}" ${{ inputs.repost && '--repost' || '' }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public
